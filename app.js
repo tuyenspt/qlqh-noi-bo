@@ -12,7 +12,9 @@
     set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* đầy bộ nhớ */ } },
     del: function (k) { try { localStorage.removeItem(k); } catch (e) { } }
   };
-  var K = { session: 'qlqh.session', docs: 'qlqh.docs', news: 'qlqh.news', mof: 'qlqh.mof', avatars: 'qlqh.avatars', email: 'qlqh.lastEmail' };
+  var K = { session: 'qlqh.session', docs: 'qlqh.docs', news: 'qlqh.news', mof: 'qlqh.mof', avatars: 'qlqh.avatars', email: 'qlqh.lastEmail',
+    theme: 'qlqh.theme', remember: 'qlqh.remember', pushOn: 'qlqh.pushOn', pushAsk: 'qlqh.pushAsk', pushSync: 'qlqh.pushSync' };
+  var VERSION = '1.1';
 
   function esc(s) {
     return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -40,13 +42,55 @@
     alert: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     out: '<path d="M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5"/><path d="M16 8l4 4-4 4M20 12H9"/>',
-    dl: '<path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/>'
+    dl: '<path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M5 21h14"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7.5l8.5 6 8.5-6"/>',
+    key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21a2 2 0 0 0 4 0"/>',
+    palette: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'
   };
   function ic(name, cls) { return '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICON[name] || '') + '</svg>'; }
 
   /* ------------------------------ trạng thái ------------------------------ */
   var session = LS.get(K.session, null);
   if (session && (!session.token || session.exp < Date.now())) { session = null; LS.del(K.session); }
+
+  /* Giao diện sáng/tối/tự động */
+  function applyTheme() {
+    var t = LS.get(K.theme, 'auto');
+    var dark = t === 'dark' || (t === 'auto' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+    var m = $('#metaTheme');
+    if (m) m.setAttribute('content', (root.querySelector('.auth') || dark) ? '#0c1219' : '#ff5a1f');
+  }
+  if (window.matchMedia) {
+    var mq = matchMedia('(prefers-color-scheme: dark)');
+    if (mq.addEventListener) mq.addEventListener('change', applyTheme);
+  }
+
+  /* Bản sao mã đăng nhập trong IndexedDB để service worker lấy nội dung thông báo */
+  function idbOpen() {
+    return new Promise(function (ok, no) {
+      if (!window.indexedDB) return no();
+      var r = indexedDB.open('qlqh', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('kv'); };
+      r.onsuccess = function () { ok(r.result); };
+      r.onerror = function () { no(r.error); };
+    });
+  }
+  function idbPut(k, v) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (ok) {
+        var t = db.transaction('kv', 'readwrite');
+        if (v === null) t.objectStore('kv').delete(k); else t.objectStore('kv').put(v, k);
+        t.oncomplete = ok; t.onerror = ok;
+      });
+    }).catch(function () { });
+  }
+  function mirrorSession() { idbPut('session', session ? { token: session.token, exp: session.exp } : null); }
+
+  var pendingLink = location.search || '';
 
   var state = {
     me: session ? session.me : null,
@@ -56,7 +100,7 @@
     docSt: '', docQ: '', docWho: '', docPage: 1, openDoc: null,
     newsView: 'qh', newsRange: '24h', newsQ: '', newsStatus: '', newsRegion: '', newsPage: 1,
     loading: false, lastSync: 0, offline: false, error: '',
-    installEvt: null
+    installEvt: null, anim: true
   };
   var DOC_PAGE = 20, NEWS_PAGE = 20;
 
@@ -73,10 +117,11 @@
   function clearAll() { [K.session, K.docs, K.news, K.mof, K.avatars].forEach(LS.del); }
 
   /* ------------------------------ gọi API ------------------------------ */
-  function api(action, payload) {
+  function api(action, payload, tokenOverride) {
     if (!API_URL) return Promise.reject({ code: 'config', message: 'Chưa cấu hình API_URL trong config.js.' });
     var body = Object.assign({ action: action }, payload || {});
-    if (session && action !== 'requestCode' && action !== 'verifyCode') body.token = session.token;
+    if (tokenOverride) body.token = tokenOverride;
+    else if (session && action !== 'requestCode' && action !== 'verifyCode') body.token = session.token;
     var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var timer = ctl ? setTimeout(function () { ctl.abort(); }, 40000) : null;
     return fetch(API_URL, {
@@ -86,8 +131,12 @@
       if (timer) clearTimeout(timer);
       if (!j || j.ok === false) {
         var e = { code: (j && j.error) || 'server_error', message: (j && j.message) || 'Không kết nối được máy chủ.' };
-        if (e.code === 'unauthorized' && session) { doLogout(true); }
+        if (e.code === 'unauthorized' && session && !tokenOverride) { doLogout(true); }
         throw e;
+      }
+      if (j.renewed && session && !tokenOverride) {          // phiên "ghi nhớ" được gia hạn tự động
+        session.token = j.renewed.token; session.exp = j.renewed.exp; LS.set(K.session, session); mirrorSession();
+        delete j.renewed;
       }
       return j;
     }, function (err) {
@@ -144,45 +193,115 @@
   }
 
   /* ============================== ĐĂNG NHẬP ============================== */
-  var login = { step: 'email', email: LS.get(K.email, ''), busy: false, err: '', info: '', cool: 0 };
+  var login = { step: 'email', email: LS.get(K.email, ''), remember: LS.get(K.remember, true) !== false, code: '', busy: false, err: '', info: '', cool: 0 };
   var coolTimer;
 
-  function renderLogin() {
-    var codeStep = login.step === 'code';
-    root.innerHTML =
-      '<div class="login">' +
-      '<div class="logo">QH</div><h1>Cổng nội bộ Vụ QLQH</h1>' +
-      '<p class="s">' + (codeStep ? 'Nhập mã 6 số vừa gửi tới <b>' + esc(login.email) + '</b>' : 'Đăng nhập bằng email công tác đã đăng ký trong danh sách Vụ') + '</p>' +
-      (!API_URL ? '<div class="banner err">Chưa cấu hình <b>API_URL</b> trong tệp config.js. Xem hướng dẫn triển khai.</div>' : '') +
-      '<form id="lf" autocomplete="on">' +
-      (codeStep
-        ? '<input class="inp code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" aria-label="Mã xác nhận">'
-        : '<input class="inp" id="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="email@gmail.com" value="' + esc(login.email) + '" aria-label="Email">') +
-      '<div class="err" role="alert">' + esc(login.err) + '</div>' +
-      (login.info ? '<div class="ok-msg">' + esc(login.info) + '</div>' : '') +
-      '<button class="btn block" type="submit"' + (login.busy ? ' disabled' : '') + '>' + (login.busy ? '<span class="spin"></span>' : '') + (codeStep ? 'Đăng nhập' : 'Gửi mã xác nhận') + '</button>' +
-      '</form>' +
-      (codeStep ? '<div class="links"><button class="link" id="back">Đổi email</button><button class="link" id="resend"' + (login.cool > 0 ? ' disabled style="opacity:.5"' : '') + '>' + (login.cool > 0 ? 'Gửi lại sau ' + login.cool + 's' : 'Gửi lại mã') + '</button></div>' : '') +
-      '<p class="small">Mã xác nhận được gửi qua email. Chỉ các email trong danh sách Vụ mới đăng nhập được.<br>Đăng nhập một lần, dùng trong 30 ngày trên thiết bị này.</p>' +
-      '</div>';
-    var f = $('#lf');
-    f.addEventListener('submit', function (e) { e.preventDefault(); codeStep ? submitCode() : submitEmail(); });
-    if (codeStep) {
-      $('#back').addEventListener('click', function () { login.step = 'email'; login.err = ''; login.info = ''; renderLogin(); });
-      $('#resend').addEventListener('click', function () { sendCode(true); });
-      var c = $('#code'); c.focus();
-      c.addEventListener('input', function () { c.value = c.value.replace(/\D/g, '').slice(0, 6); if (c.value.length === 6) submitCode(); });
-    } else if (!login.email) { $('#email').focus(); }
+  /* Nền động: các hạt quay quanh một tâm (vẽ bằng canvas, tự dừng khi vào ứng dụng) */
+  var bg = { raf: 0, cv: null, parts: [], w: 0, h: 0, dpr: 1, onResize: null };
+  function stopAuthBg() {
+    if (bg.raf) cancelAnimationFrame(bg.raf);
+    bg.raf = 0; bg.cv = null;
+    if (bg.onResize) { window.removeEventListener('resize', bg.onResize); bg.onResize = null; }
   }
-  function setBusy(b) { login.busy = b; var btn = $('#lf button[type=submit]'); if (btn) { btn.disabled = b; } }
+  function startAuthBg(cv) {
+    stopAuthBg();
+    if (!cv || !cv.getContext) return;
+    var ctx = cv.getContext('2d'); if (!ctx) return;
+    bg.cv = cv;
+    var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function size() {
+      bg.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      bg.w = cv.clientWidth; bg.h = cv.clientHeight;
+      cv.width = Math.round(bg.w * bg.dpr); cv.height = Math.round(bg.h * bg.dpr);
+      var n = Math.round(Math.min(220, Math.max(90, bg.w * bg.h / 6500)));
+      bg.parts = [];
+      for (var i = 0; i < n; i++) bg.parts.push({ a: Math.random() * 6.2832, r: Math.pow(Math.random(), 0.7), s: 0.35 + Math.random() * 0.9, w: 0.6 + Math.random() * 1.5, o: 0.25 + Math.random() * 0.6, hot: Math.random() < 0.28 });
+    }
+    function draw(t) {
+      ctx.setTransform(bg.dpr, 0, 0, bg.dpr, 0, 0);
+      ctx.clearRect(0, 0, bg.w, bg.h);
+      var R = Math.max(bg.w, bg.h) * 0.62, cx = bg.w * (bg.w > 899 ? 0.3 : 0.5), cy = bg.h * 0.42, sec = t / 1000;
+      ctx.save(); ctx.translate(cx, cy); ctx.rotate(-0.35); ctx.scale(1, 0.42);
+      ctx.lineCap = 'round';
+      for (var i = 0; i < bg.parts.length; i++) {
+        var p = bg.parts[i], rad = 40 + p.r * R;
+        var ang = p.a + sec * p.s * 0.9 * (120 / (rad + 120));
+        var alpha = p.o * Math.max(0, 1 - rad / (R + 40)) * 0.95;
+        ctx.strokeStyle = (p.hot ? 'rgba(255,122,52,' : 'rgba(168,198,235,') + alpha.toFixed(3) + ')';
+        ctx.lineWidth = p.w;
+        ctx.beginPath(); ctx.arc(0, 0, rad, ang - 0.32 - p.r * 0.2, ang); ctx.stroke();
+      }
+      ctx.restore();
+    }
+    function frame(t) { draw(t); bg.raf = requestAnimationFrame(frame); }
+    size();
+    bg.onResize = function () { size(); if (reduce) draw(0); };
+    window.addEventListener('resize', bg.onResize);
+    if (reduce) draw(2000); else bg.raf = requestAnimationFrame(frame);
+  }
+
+  function authCardHtml() {
+    var codeStep = login.step === 'code';
+    var rem = '<label class="chk"><input type="checkbox" id="rem"' + (login.remember ? ' checked' : '') + '><span class="box">' + ic('check') + '</span>Ghi nhớ đăng nhập</label>';
+    return '<h3>Đăng nhập</h3>' +
+      '<p class="sub2">' + (codeStep ? 'Nhập mã 6 số vừa gửi tới <b>' + esc(login.email) + '</b>' : 'Dùng email công tác đã đăng ký trong danh sách Vụ. Mã xác nhận sẽ được gửi qua email.') + '</p>' +
+      (!API_URL ? '<div class="banner err">Chưa cấu hình <b>API_URL</b> trong tệp config.js. Xem hướng dẫn triển khai.</div>' : '') +
+      '<form id="lf" autocomplete="on" novalidate>' +
+      (codeStep
+        ? '<label class="lbl" for="code">MÃ XÁC NHẬN</label><div class="ipt">' + ic('key') + '<input class="code" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" value="' + esc(login.code) + '" aria-label="Mã xác nhận"></div>'
+        : '<label class="lbl" for="email">EMAIL CÔNG TÁC</label><div class="ipt">' + ic('mail') + '<input id="email" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="ten@email.com" value="' + esc(login.email) + '" aria-label="Email"></div>') +
+      '<div class="err" role="alert">' + esc(login.err) + '</div>' +
+      (login.info ? '<div class="ok-msg" style="margin:10px 2px 0;font-size:13px">' + esc(login.info) + '</div>' : '') +
+      '<div class="row-opt">' + rem +
+      (codeStep ? '<button type="button" class="lnk" id="resend"' + (login.cool > 0 ? ' disabled' : '') + '>' + (login.cool > 0 ? 'Gửi lại sau ' + login.cool + 's' : 'Gửi lại mã') + '</button>' : '') + '</div>' +
+      '<button class="pill-btn" type="submit"' + (login.busy ? ' disabled' : '') + '>' + (login.busy ? '<span class="spin"></span>' : '') + '<span>' + (codeStep ? 'Đăng nhập' : 'Gửi mã xác nhận') + '</span>' + (login.busy ? '' : ic('arrow')) + '</button>' +
+      '</form>' +
+      (codeStep ? '<p class="auth-foot"><button class="lnk" id="back" type="button">← Đổi email</button></p>' : '<p class="auth-foot">Chỉ các email trong danh sách Vụ mới đăng nhập được.<br>Đăng nhập một lần, nhớ trên thiết bị này trong 30 ngày.</p>');
+  }
+
+  function renderLogin() {
+    document.documentElement.classList.add('auth-on');
+    var card = $('#authCard');
+    if (!card || !root.querySelector('.auth')) {
+      root.innerHTML =
+        '<div class="auth"><canvas class="auth-bg" id="bg" aria-hidden="true"></canvas><div class="auth-in">' +
+        '<div class="auth-brand rise"><img src="logo-256.png" width="52" height="52" alt="Bộ Tài chính"><div><b>Vụ Quản lý quy hoạch</b><small>BỘ TÀI CHÍNH</small></div></div>' +
+        '<div class="auth-hero rise" style="--d:.08s"><h2>Cổng nội bộ <em>Vụ QLQH</em></h2>' +
+        '<p>Theo dõi văn bản, tin quy hoạch và tin Bộ Tài chính ngay trên điện thoại.</p>' +
+        '<ul class="feat">' +
+        ['Văn bản quá hạn, đến hạn, chờ xử lý theo từng chuyên viên', 'Tin quy hoạch cập nhật hằng ngày', 'Thông báo nhắc việc gửi thẳng tới điện thoại', 'Đăng nhập một lần, nhớ trong 30 ngày'].map(function (t) {
+          return '<li><span class="tk">' + ic('check') + '</span>' + t + '</li>';
+        }).join('') + '</ul></div>' +
+        '<div class="auth-card rise" style="--d:.16s" id="authCard"></div>' +
+        '<div class="auth-pow rise" style="--d:.24s">Vụ Quản lý quy hoạch · Bộ Tài chính</div>' +
+        '</div></div>';
+      card = $('#authCard');
+      startAuthBg($('#bg'));
+    }
+    card.innerHTML = authCardHtml();
+    applyTheme();
+    bindLogin();
+  }
+  function bindLogin() {
+    var codeStep = login.step === 'code';
+    $('#lf').addEventListener('submit', function (e) { e.preventDefault(); codeStep ? submitCode() : submitEmail(); });
+    $('#rem').addEventListener('change', function (e) { login.remember = e.target.checked; LS.set(K.remember, login.remember); });
+    if (codeStep) {
+      $('#back').addEventListener('click', function () { login.step = 'email'; login.err = ''; login.info = ''; login.code = ''; renderLogin(); });
+      $('#resend').addEventListener('click', function () { sendCode(true); });
+      var c = $('#code');
+      if (!login.busy) c.focus();
+      c.addEventListener('input', function () { c.value = c.value.replace(/\D/g, '').slice(0, 6); login.code = c.value; if (c.value.length === 6) submitCode(); });
+    } else if (!login.email && !login.busy) { $('#email').focus(); }
+  }
 
   function sendCode(resend) {
     login.err = ''; login.info = '';
     var email = $('#email') ? $('#email').value.trim().toLowerCase() : login.email;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { login.err = 'Vui lòng nhập email hợp lệ.'; renderLogin(); return; }
-    login.email = email; LS.set(K.email, email); setBusy(true);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { login.err = 'Vui lòng nhập email hợp lệ.'; login.email = email; renderLogin(); return; }
+    login.email = email; LS.set(K.email, email); login.busy = true; renderLogin();
     api('requestCode', { email: email }).then(function () {
-      login.busy = false; login.step = 'code'; login.info = resend ? 'Đã gửi lại mã.' : '';
+      login.busy = false; login.step = 'code'; login.code = ''; login.info = resend ? 'Đã gửi lại mã.' : '';
       startCool(60); renderLogin();
     }).catch(function (e) { login.busy = false; login.err = e.message; renderLogin(); });
   }
@@ -191,37 +310,67 @@
     login.cool = s; clearInterval(coolTimer);
     coolTimer = setInterval(function () {
       login.cool--; var r = $('#resend');
-      if (login.cool <= 0) { clearInterval(coolTimer); if (r) { r.disabled = false; r.style.opacity = ''; r.textContent = 'Gửi lại mã'; } }
+      if (login.cool <= 0) { clearInterval(coolTimer); if (r) { r.disabled = false; r.textContent = 'Gửi lại mã'; } }
       else if (r) { r.textContent = 'Gửi lại sau ' + login.cool + 's'; }
     }, 1000);
   }
   function submitCode() {
     var code = ($('#code').value || '').replace(/\D/g, '');
-    if (code.length !== 6 || login.busy) { if (code.length !== 6) { login.err = 'Mã gồm 6 chữ số.'; renderLogin(); } return; }
-    login.err = ''; setBusy(true);
-    api('verifyCode', { email: login.email, code: code }).then(function (r) {
-      session = { token: r.token, exp: r.exp, me: r.me };
-      LS.set(K.session, session);
+    if (login.busy) return;
+    if (code.length !== 6) { login.err = 'Mã gồm 6 chữ số.'; login.code = code; renderLogin(); return; }
+    login.err = ''; login.code = code; login.busy = true; renderLogin();
+    api('verifyCode', { email: login.email, code: code, remember: login.remember }).then(function (r) {
+      session = { token: r.token, exp: r.exp, me: r.me, remember: login.remember };
+      LS.set(K.session, session); mirrorSession();
       state.me = r.me; state.docs = state.news = state.mof = null;
       [K.docs, K.news, K.mof].forEach(LS.del);
       if (r.me.avatar) { state.avatars[r.me.key] = r.me.avatar; LS.set(K.avatars, state.avatars); }
-      login.busy = false; login.step = 'email';
+      login.busy = false; login.step = 'email'; login.code = '';
       startApp();
-    }).catch(function (e) { login.busy = false; login.err = e.message; renderLogin(); });
+    }).catch(function (e) { login.busy = false; login.code = ''; login.err = e.message; renderLogin(); });
   }
 
   function doLogout(silent) {
-    clearAll(); session = null; state.me = null; state.docs = state.news = state.mof = null; state.avatars = {};
-    login.step = 'email'; login.err = silent ? 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' : ''; login.info = '';
-    closeSheet(); renderLogin();
+    var tok = session && session.token;
+    pushLocalOff(!silent && tok);
+    LS.set(K.pushOn, false);
+    clearAll(); session = null; mirrorSession();
+    state.me = null; state.docs = state.news = state.mof = null; state.avatars = {};
+    login.step = 'email'; login.code = ''; login.busy = false; login.err = silent ? 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' : ''; login.info = '';
+    closeSheet(); root.innerHTML = ''; renderLogin();
   }
 
   /* ============================== KHUNG ỨNG DỤNG ============================== */
   function startApp() {
+    stopAuthBg();
+    document.documentElement.classList.remove('auth-on');
     loadCaches();
-    state.tab = 'home';
+    state.tab = 'home'; state.anim = true;
+    applyLink(pendingLink); pendingLink = '';
+    mirrorSession();
     renderShell();
+    applyTheme();
     refreshAll(false);
+    refreshPushState().then(function () { syncPush(false); });
+  }
+
+  /* Mở đúng mục từ biểu tượng nhanh hoặc khi bấm thông báo: ?tab=docs&st=qua_han  |  ?tab=news&r=24h */
+  function applyLink(search) {
+    if (!search) return;
+    var q = {};
+    String(search).replace(/^\?/, '').split('&').forEach(function (kv) { var a = kv.split('='); if (a[0]) q[a[0]] = decodeURIComponent(a[1] || ''); });
+    var tab = ['home', 'docs', 'news', 'me'].indexOf(q.tab) !== -1 ? q.tab : '';
+    if (!tab) return;
+    state.tab = tab;
+    if (tab === 'docs') {
+      if (CAT.some(function (c) { return c.k === q.st; })) state.docSt = q.st;
+      state.docQ = ''; state.docWho = ''; state.docPage = 1;
+    }
+    if (tab === 'news') {
+      if (['24h', '7d', 'all'].indexOf(q.r) !== -1) state.newsRange = q.r;
+      state.newsView = 'qh'; state.newsPage = 1;
+    }
+    try { history.replaceState(null, '', location.pathname); } catch (e) { }
   }
 
   function renderShell() {
@@ -235,6 +384,7 @@
       navBtn('news', 'news', 'Tin tức') + navBtn('me', 'user', 'Hồ sơ') +
       '</div></div>' +
       '<div class="scrim" id="scrim" data-act="closeSheet"></div><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>' +
+      '<div class="ptr" id="ptr" aria-hidden="true">' + ic('refresh') + '</div>' +
       '</div>';
     renderTicker(); renderPage(); syncNav();
   }
@@ -245,6 +395,7 @@
   function go(tab, opts) {
     state.tab = tab;
     if (opts) Object.assign(state, opts);
+    state.anim = true;
     renderPage(); syncNav(); window.scrollTo(0, 0);
   }
 
@@ -268,6 +419,25 @@
     p.innerHTML = banner + html;
     if (state.tab === 'docs') renderDocList();
     if (state.tab === 'news') renderNewsList();
+    if (state.tab === 'me' && !push.checked) refreshPushState();
+    if (state.anim) { state.anim = false; countUp(p); }
+  }
+
+  /* Số trên trang chủ chạy từ 0 đến giá trị thật */
+  function countUp(box) {
+    if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    var els = box.querySelectorAll('[data-n]'); if (!els.length) return;
+    var t0 = performance.now(), dur = 750;
+    function tick(now) {
+      var k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      for (var i = 0; i < els.length; i++) {
+        var n = +els[i].getAttribute('data-n');
+        els[i].textContent = Math.round(n * e) + (els[i].getAttribute('data-suf') || '');
+      }
+      if (k < 1) requestAnimationFrame(tick);
+    }
+    for (var i = 0; i < els.length; i++) els[i].textContent = '0' + (els[i].getAttribute('data-suf') || '');
+    requestAnimationFrame(tick);
   }
 
   /* ============================== TRANG CHỦ ============================== */
@@ -285,7 +455,7 @@
     var d = state.docs, c = d && d.counts;
     var hero =
       '<section class="hero"><div class="hero-grid"><div>' +
-      '<div class="kick">Cổng nội bộ QLQH</div>' +
+      '<div class="kick"><img class="mini-logo" src="logo-256.png" alt="" width="26" height="26">Cổng nội bộ QLQH</div>' +
       '<h1>' + greeting() + '<em>' + esc(me.name || '') + '</em></h1>' +
       '<div class="glass" style="margin-top:12px"><div class="clock" id="clock">' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + '</div><div class="clock-sub">' + dateLine(now) + '</div></div>' +
       '</div>' +
@@ -298,9 +468,9 @@
     if (!d) stats = '<div class="skeleton"></div><div class="skeleton"></div>';
     else {
       stats = '<div class="stats">' + CAT.map(function (cat) {
-        return '<button class="stat ' + cat.cls + '" data-act="goDocs" data-st="' + cat.k + '"><div class="n">' + (c[cat.k] || 0) + '</div><div class="l">' + cat.label + '</div></button>';
+        return '<button class="stat ' + cat.cls + '" data-act="goDocs" data-st="' + cat.k + '"><div class="n" data-n="' + (c[cat.k] || 0) + '">' + (c[cat.k] || 0) + '</div><div class="l">' + cat.label + '</div></button>';
       }).join('') + '</div>' +
-        '<div class="kpi"><div><b>' + c.tong + '</b><span>Tổng văn bản</span></div><div><b>' + (c.hoan_thanh + c.tra_loi_muon) + '</b><span>Đã hoàn thành</span></div><div><b>' + (c.tyLeDungHan === null ? '—' : c.tyLeDungHan + '%') + '</b><span>Đúng hạn</span></div></div>';
+        '<div class="kpi"><div><b data-n="' + c.tong + '">' + c.tong + '</b><span>Tổng văn bản</span></div><div><b data-n="' + (c.hoan_thanh + c.tra_loi_muon) + '">' + (c.hoan_thanh + c.tra_loi_muon) + '</b><span>Đã hoàn thành</span></div><div>' + (c.tyLeDungHan === null ? '<b>—</b>' : '<b data-n="' + c.tyLeDungHan + '" data-suf="%">' + c.tyLeDungHan + '%</b>') + '<span>Đúng hạn</span></div></div>';
     }
     var head = '<div class="section-t"><h2>Văn bản tính đến ' + esc(d ? d.asOf : '…') + '</h2><button data-act="refresh">Làm mới</button></div>';
 
@@ -323,7 +493,7 @@
       tile('file', 'Văn bản', 'goDocs') + tile('news', 'Tin quy hoạch', 'goNews') + tile('mega', 'Tin Bộ TC', 'mofSheet') +
       tile('alert', 'Quá hạn', 'goOverdue') + tile('clock', 'Tin 24 giờ', 'goNews24') + tile('user', 'Hồ sơ', 'goMe') + '</div>';
 
-    return hero + head + stats + team + newsBlock + quick;
+    return hero + pushAsk() + head + stats + team + newsBlock + quick;
   }
   function pill(cls, n) { return '<span class="pill ' + cls + (n ? '' : ' zero') + '" title="' + catOf({ qua: 'qua_han', den: 'den_han', cho: 'cho_xu_ly', muon: 'tra_loi_muon' }[cls]).label + '">' + n + '</span>'; }
   function tile(icon, label, act) { return '<button class="tile" data-act="' + act + '"><span class="ic">' + ic(icon) + '</span>' + label + '</button>'; }
@@ -474,23 +644,66 @@
   }
 
   /* ============================== HỒ SƠ ============================== */
+  function dmy(ts) { var d = new Date(ts); return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear(); }
+  function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); }
+  function isStandalone() { return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true; }
+
+  function pushCard() {
+    var head = function (chip) {
+      return '<div class="row"><span class="ic-b">' + ic('bell') + '</span><div class="sp"><h3 style="margin:0">Thông báo trên điện thoại</h3>' +
+        '<div class="muted" style="font-size:13px">Nhắc văn bản quá hạn, đến hạn vào buổi sáng các ngày làm việc</div></div>' + (chip || '') + '</div>';
+    };
+    var msg = push.msg ? '<p class="push-msg">' + esc(push.msg) + '</p>' : '';
+    if (!PUSH_OK) {
+      return '<div class="card">' + head('') + '<p class="hint">' + (isIOS() && !isStandalone()
+        ? 'Trên iPhone, mở bằng Safari → bấm <b>Chia sẻ</b> → <b>Thêm vào MH chính</b>, rồi mở ứng dụng từ biểu tượng vừa thêm và bật thông báo tại đây (cần iOS 16.4 trở lên).'
+        : 'Trình duyệt này chưa hỗ trợ thông báo đẩy. Hãy dùng Chrome (Android) hoặc cài ứng dụng lên màn hình chính (iPhone).') + '</p></div>';
+    }
+    if (isIOS() && !isStandalone()) {
+      return '<div class="card">' + head('') + '<p class="hint">Trên iPhone, thông báo chỉ hoạt động khi ứng dụng đã được cài lên màn hình chính: bấm <b>Chia sẻ</b> → <b>Thêm vào MH chính</b>, mở ứng dụng từ biểu tượng đó rồi quay lại mục này (cần iOS 16.4 trở lên).</p></div>';
+    }
+    if (push.perm === 'denied') {
+      return '<div class="card">' + head('<span class="chip">Đang chặn</span>') + '<p class="hint">Thông báo đang bị chặn cho ứng dụng này. Vào Cài đặt của trình duyệt hoặc điện thoại → Thông báo → cho phép, rồi quay lại đây.</p></div>';
+    }
+    if (push.sub) {
+      return '<div class="card">' + head('<span class="chip ok">Đang bật</span>') +
+        '<div class="btn-row"><button class="btn ghost" data-act="pushTest"' + (push.busy ? ' disabled' : '') + '>Gửi thử</button><button class="btn ghost" data-act="pushOff"' + (push.busy ? ' disabled' : '') + '>Tắt</button></div>' + msg + '</div>';
+    }
+    return '<div class="card">' + head('') +
+      '<div style="margin-top:12px"><button class="btn block" data-act="pushOn"' + (push.busy ? ' disabled' : '') + '>' + (push.busy ? '<span class="spin"></span>' : ic('bell')) + 'Bật thông báo</button></div>' + msg + '</div>';
+  }
+
+  function pushAsk() {
+    if (!PUSH_OK || !push.checked || push.sub || push.perm === 'denied') return '';
+    if ((isIOS() && !isStandalone()) || LS.get(K.pushAsk, false)) return '';
+    return '<div class="ask"><span class="ic-b">' + ic('bell') + '</span><div class="sp"><b>Nhắc việc hằng ngày</b><span>Báo văn bản quá hạn, đến hạn</span></div>' +
+      '<button class="btn" data-act="pushOn">Bật</button><button class="x" data-act="pushDismiss" aria-label="Để sau">×</button></div>';
+  }
+
   function pageMe() {
     var me = state.me || {};
-    var ios = /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.navigator.standalone;
-    var standalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
+    var ios = isIOS() && !window.navigator.standalone;
+    var standalone = isStandalone();
+    var th = LS.get(K.theme, 'auto');
+    var sess = session ? '<div class="kv"><span>Phiên đăng nhập</span><div>' + (session.remember === false ? 'Hết hạn ' : 'Ghi nhớ đến ') + dmy(session.exp) + '</div></div>' : '';
     return '<div class="me-top">' + av(me.name, 112, me.avatar) + '<h2>' + esc(me.name) + '</h2><div class="muted">' + esc(me.title) + '</div>' +
       '<div class="row" style="justify-content:center;margin-top:8px;flex-wrap:wrap">' + (me.groupLabel ? '<span class="chip">' + esc(me.groupLabel) + '</span>' : '') + '<span class="chip">' + (me.role === 'leader' ? 'Trưởng nhóm' : 'Chuyên viên') + '</span></div></div>' +
       '<div class="card" style="margin-top:14px">' +
       '<div class="kv"><span>Email</span><div>' + esc(me.email) + '</div></div>' +
       (me.leaderName ? '<div class="kv"><span>Lãnh đạo nhóm</span><div class="who">' + av(me.leaderName, 28) + esc(me.leaderName) + '</div></div>' : '') +
       '<div class="kv"><span>Quyền xem</span><div>' + esc(me.scope ? me.scope.label : '') + (me.scope && me.scope.type === 'group' ? ' (' + me.scope.members + ' chuyên viên)' : '') + '</div></div>' +
-      '<div class="kv"><span>Dữ liệu</span><div>' + (state.lastSync ? 'Cập nhật lúc ' + hm(state.lastSync) : 'Chưa đồng bộ') + '</div></div>' +
+      '<div class="kv"><span>Dữ liệu</span><div>' + (state.lastSync ? 'Cập nhật lúc ' + hm(state.lastSync) : 'Chưa đồng bộ') + '</div></div>' + sess +
       '</div>' +
+      pushCard() +
+      '<div class="card"><div class="row"><span class="ic-b">' + ic('palette') + '</span><div class="sp"><h3 style="margin:0">Giao diện</h3></div></div>' +
+      '<div class="theme-seg">' + [['auto', 'Tự động'], ['light', 'Sáng'], ['dark', 'Tối']].map(function (t) {
+        return '<button data-act="theme" data-v="' + t[0] + '" class="' + (th === t[0] ? 'on' : '') + '">' + t[1] + '</button>';
+      }).join('') + '</div></div>' +
       '<button class="btn block" data-act="refresh">' + ic('refresh') + 'Làm mới dữ liệu</button>' +
       (state.installEvt && !standalone ? '<div style="height:10px"></div><button class="btn ghost block" data-act="install">' + ic('dl') + 'Cài ứng dụng lên màn hình chính</button>' : '') +
       (ios ? '<div class="card" style="margin-top:12px"><h3>Cài lên iPhone</h3><p class="muted" style="margin:0">Mở bằng Safari, bấm nút <b>Chia sẻ</b> rồi chọn <b>Thêm vào MH chính</b>.</p></div>' : '') +
       '<div style="height:10px"></div><button class="btn ghost block" data-act="logout">' + ic('out') + 'Đăng xuất</button>' +
-      '<p class="small">Cổng nội bộ Vụ Quản lý quy hoạch · Phiên bản 1.0<br>Dữ liệu chỉ dùng trong nội bộ, không chia sẻ ra ngoài.</p>';
+      '<p class="small">Cổng nội bộ Vụ Quản lý quy hoạch · Phiên bản ' + VERSION + '<br>Dữ liệu chỉ dùng trong nội bộ, không chia sẻ ra ngoài.</p>';
   }
 
   /* ============================== NGĂN KÉO ============================== */
@@ -515,8 +728,9 @@
   }
 
   /* ============================== TẢI DỮ LIỆU ============================== */
-  function refreshAll(manual) {
-    if (state.loading || !session) return;
+  function refreshAll(manual, done) {
+    if (state.loading || !session) { if (done) done(); return; }
+    var hadDocs = !!state.docs;
     state.loading = true; state.error = '';
     var have = Object.keys(state.avatars);
     var jobs = [
@@ -534,8 +748,10 @@
       var other = bad.filter(function (e) { return e.code !== 'network' && e.code !== 'unauthorized'; })[0];
       state.error = other ? other.message : '';
       if (bad.length < errs.length) state.lastSync = Date.now();
-      if (!session) return;
+      if (!session) { if (done) done(); return; }
+      if (!hadDocs && state.docs) state.anim = true;
       renderTicker(); renderPage();
+      if (done) done();
       if (manual) toast(bad.length ? (state.offline ? 'Không có mạng — đang dùng dữ liệu đã lưu' : 'Đã cập nhật một phần dữ liệu') : 'Đã cập nhật dữ liệu');
     });
   }
@@ -572,7 +788,12 @@
       if (!state.installEvt) return;
       state.installEvt.prompt(); state.installEvt.userChoice.then(function () { state.installEvt = null; renderPage(); });
     },
-    logout: function () { if (confirm('Đăng xuất khỏi thiết bị này?')) doLogout(false); }
+    logout: function () { if (confirm('Đăng xuất khỏi thiết bị này?')) doLogout(false); },
+    theme: function (el) { LS.set(K.theme, el.getAttribute('data-v')); applyTheme(); renderPage(); },
+    pushOn: enablePush,
+    pushOff: disablePush,
+    pushTest: testPush,
+    pushDismiss: function () { LS.set(K.pushAsk, true); renderPage(); }
   };
 
   root.addEventListener('click', function (e) {
@@ -605,10 +826,147 @@
     var c = $('#clock'); if (c) { var n = new Date(); c.textContent = pad(n.getHours()) + ':' + pad(n.getMinutes()); }
   }, 15000);
 
+  /* ============================== THÔNG BÁO ĐẨY ============================== */
+  var PUSH_OK = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && location.protocol !== 'file:';
+  var push = { checked: false, sub: false, perm: 'default', busy: false, msg: '' };
+
+  function keyBytes(b64u) {
+    var pad4 = '='.repeat((4 - b64u.length % 4) % 4);
+    var raw = atob((b64u + pad4).replace(/-/g, '+').replace(/_/g, '/'));
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function uaShort() { return (isIOS() ? 'iPhone' : /android/i.test(navigator.userAgent) ? 'Android' : 'Máy tính'); }
+  function getSub() {
+    if (!PUSH_OK) return Promise.resolve(null);
+    return navigator.serviceWorker.ready.then(function (reg) { return reg.pushManager.getSubscription(); }).catch(function () { return null; });
+  }
+  function refreshPushState() {
+    if (!PUSH_OK) { push.checked = true; return Promise.resolve(); }
+    return getSub().then(function (sub) {
+      push.sub = !!sub; push.perm = Notification.permission; push.checked = true;
+      if (!session || !state.me) return;
+      if (state.tab === 'me' || state.tab === 'home') renderPage();
+    });
+  }
+  function pushRender() { if (state.tab === 'me' || state.tab === 'home') renderPage(); }
+
+  function enablePush() {
+    if (push.busy) return;
+    if (!PUSH_OK || (isIOS() && !isStandalone())) { go('me'); return; }
+    push.busy = true; push.msg = ''; pushRender();
+    // requestPermission phải được gọi ngay trong lúc người dùng bấm nút
+    Notification.requestPermission().then(function (perm) {
+      push.perm = perm;
+      if (perm !== 'granted') throw { message: perm === 'denied' ? 'Thông báo đang bị chặn. Hãy cho phép trong cài đặt của trình duyệt hoặc điện thoại.' : 'Bạn chưa cho phép thông báo.' };
+      return navigator.serviceWorker.ready;
+    }).then(function (reg) {
+      return reg.pushManager.getSubscription().then(function (existing) {
+        if (existing) return existing;
+        return api('pushKey').then(function (k) { return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(k.key) }); });
+      });
+    }).then(function (sub) {
+      mirrorSession();
+      return api('pushSubscribe', { endpoint: sub.endpoint, ua: uaShort() });
+    }).then(function () {
+      push.sub = true; push.msg = 'Đã bật thông báo cho thiết bị này. Bấm "Gửi thử" để kiểm tra.';
+      LS.set(K.pushOn, true); LS.set(K.pushSync, Date.now());
+    }).catch(function (e) {
+      push.msg = (e && e.message) || 'Không bật được thông báo. Vui lòng thử lại.';
+    }).then(function () { push.busy = false; pushRender(); });
+  }
+
+  function disablePush() {
+    if (push.busy) return;
+    push.busy = true; pushRender();
+    getSub().then(function (sub) {
+      if (!sub) return;
+      return api('pushUnsubscribe', { endpoint: sub.endpoint }).catch(function () { }).then(function () { return sub.unsubscribe(); });
+    }).then(function () {
+      push.sub = false; push.msg = 'Đã tắt thông báo trên thiết bị này.'; LS.set(K.pushOn, false);
+    }).catch(function () { push.msg = 'Không tắt được, vui lòng thử lại.'; }).then(function () { push.busy = false; pushRender(); });
+  }
+
+  function testPush() {
+    if (push.busy) return;
+    push.busy = true; push.msg = ''; pushRender();
+    api('pushTest').then(function (r) {
+      push.msg = r.sent > 0 ? 'Đã gửi thông báo thử — vài giây nữa sẽ hiện trên máy.' : 'Máy chủ chưa gửi được thông báo (mã ' + (r.codes && r.codes.join(',') || '?') + '). Hãy tắt rồi bật lại.';
+    }).catch(function (e) {
+      push.msg = e.code === 'no_device' ? 'Thiết bị này chưa đăng ký nhận thông báo, hãy tắt rồi bật lại.' : e.message;
+    }).then(function () { push.busy = false; pushRender(); });
+  }
+
+  /* Giữ đăng ký còn hiệu lực: làm mới trên máy chủ mỗi 12 giờ, đăng ký lại nếu trình duyệt đã xoá */
+  function syncPush(force) {
+    if (!PUSH_OK || !session || !LS.get(K.pushOn, false) || Notification.permission !== 'granted') return;
+    if (!force && Date.now() - LS.get(K.pushSync, 0) < 12 * 3600000) return;
+    navigator.serviceWorker.ready.then(function (reg) {
+      return reg.pushManager.getSubscription().then(function (sub) {
+        if (sub) return sub;
+        return api('pushKey').then(function (k) { return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(k.key) }); });
+      });
+    }).then(function (sub) {
+      return api('pushSubscribe', { endpoint: sub.endpoint, ua: uaShort() });
+    }).then(function () { LS.set(K.pushSync, Date.now()); push.sub = true; }).catch(function () { });
+  }
+
+  /* Đăng xuất: ngừng nhận thông báo trên máy này (và báo máy chủ nếu còn mã hợp lệ) */
+  function pushLocalOff(token) {
+    if (!PUSH_OK) return;
+    getSub().then(function (sub) {
+      if (!sub) return;
+      var srv = token ? api('pushUnsubscribe', { endpoint: sub.endpoint }, token).catch(function () { }) : Promise.resolve();
+      return srv.then(function () { return sub.unsubscribe(); });
+    }).catch(function () { }).then(function () { push.sub = false; });
+  }
+
+  /* ============================== KÉO XUỐNG ĐỂ LÀM MỚI ============================== */
+  var ptr = { y0: 0, on: false, d: 0 };
+  function setPtr(d, spin) {
+    var el = $('#ptr'); if (!el) return;
+    el.style.setProperty('--p', d); el.classList.toggle('on', d > 4 || !!spin); el.classList.toggle('spin-on', !!spin);
+  }
+  document.addEventListener('touchstart', function (e) {
+    if (!session || !state.me || state.loading || window.scrollY > 0 || e.touches.length !== 1 || ($('#sheet') && $('#sheet').classList.contains('on'))) return;
+    ptr.y0 = e.touches[0].clientY; ptr.on = true; ptr.d = 0;
+    var el = $('#ptr'); if (el) el.style.transition = 'none';
+  }, { passive: true });
+  document.addEventListener('touchmove', function (e) {
+    if (!ptr.on) return;
+    var d = e.touches[0].clientY - ptr.y0;
+    if (d <= 0 || window.scrollY > 0) { ptr.d = 0; setPtr(0); return; }
+    ptr.d = Math.min(d * 0.5, 80); setPtr(ptr.d);
+  }, { passive: true });
+  document.addEventListener('touchend', function () {
+    if (!ptr.on) return; ptr.on = false;
+    var el = $('#ptr'); if (el) el.style.transition = 'transform .25s ease, opacity .25s ease';
+    if (ptr.d >= 56) { setPtr(44, true); refreshAll(true, function () { setPtr(0); }); }
+    else setPtr(0);
+    ptr.d = 0;
+  }, { passive: true });
+  document.addEventListener('touchcancel', function () { ptr.on = false; setPtr(0); }, { passive: true });
+
+  /* ============================== SERVICE WORKER ============================== */
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    var hadCtl = !!navigator.serviceWorker.controller, reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      // Có phiên bản mới: tải lại một lần, trừ khi người dùng đang gõ
+      var typing = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+      if (hadCtl && !reloading && !typing) { reloading = true; location.reload(); }
+    });
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      var d = e.data || {};
+      if (d.type === 'navigate' && session && state.me) {
+        try { applyLink(new URL(d.url).search); } catch (x) { }
+        closeSheet(); state.anim = true; renderPage(); syncNav(); window.scrollTo(0, 0);
+      } else if (d.type === 'resubscribe') { syncPush(true); }
+    });
     window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () { }); });
   }
 
   /* ============================== KHỞI ĐỘNG ============================== */
+  applyTheme();
   if (session && state.me) startApp(); else renderLogin();
 })();
