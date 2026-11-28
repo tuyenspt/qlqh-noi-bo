@@ -14,7 +14,7 @@
   };
   var K = { session: 'qlqh.session', docs: 'qlqh.docs', news: 'qlqh.news', mof: 'qlqh.mof', avatars: 'qlqh.avatars', email: 'qlqh.lastEmail',
     theme: 'qlqh.theme', remember: 'qlqh.remember', pushOn: 'qlqh.pushOn', pushAsk: 'qlqh.pushAsk', pushSync: 'qlqh.pushSync' };
-  var VERSION = '1.1';
+  var VERSION = '1.2';
 
   function esc(s) {
     return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -48,7 +48,11 @@
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
     bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21a2 2 0 0 0 4 0"/>',
-    palette: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'
+    palette: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+    phone: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+    share: '<path d="M12 15V3"/><path d="M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/>',
+    edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+    copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>'
   };
   function ic(name, cls) { return '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICON[name] || '') + '</svg>'; }
 
@@ -100,7 +104,7 @@
     docSt: '', docQ: '', docWho: '', docPage: 1, openDoc: null,
     newsView: 'qh', newsRange: '24h', newsQ: '', newsStatus: '', newsRegion: '', newsPage: 1,
     loading: false, lastSync: 0, offline: false, error: '',
-    installEvt: null, anim: true
+    installEvt: null, anim: true, upd: null
   };
   var DOC_PAGE = 20, NEWS_PAGE = 20;
 
@@ -273,9 +277,11 @@
           return '<li><span class="tk">' + ic('check') + '</span>' + t + '</li>';
         }).join('') + '</ul></div>' +
         '<div class="auth-card rise" style="--d:.16s" id="authCard"></div>' +
+        (isStandalone() ? '' : '<div class="auth-install rise" style="--d:.2s"><button class="ghost-pill" type="button" id="instBtn">' + ic('phone') + '<span>Cài ứng dụng lên điện thoại<small>Android và iPhone</small></span></button></div>') +
         '<div class="auth-pow rise" style="--d:.24s">Vụ Quản lý quy hoạch · Bộ Tài chính</div>' +
         '</div></div>';
       card = $('#authCard');
+      var ib = $('#instBtn'); if (ib) ib.addEventListener('click', function () { installModal(defaultOS()); });
       startAuthBg($('#bg'));
     }
     card.innerHTML = authCardHtml();
@@ -493,7 +499,7 @@
       tile('file', 'Văn bản', 'goDocs') + tile('news', 'Tin quy hoạch', 'goNews') + tile('mega', 'Tin Bộ TC', 'mofSheet') +
       tile('alert', 'Quá hạn', 'goOverdue') + tile('clock', 'Tin 24 giờ', 'goNews24') + tile('user', 'Hồ sơ', 'goMe') + '</div>';
 
-    return hero + pushAsk() + head + stats + team + newsBlock + quick;
+    return hero + installRow() + pushAsk() + head + stats + team + newsBlock + quick;
   }
   function pill(cls, n) { return '<span class="pill ' + cls + (n ? '' : ' zero') + '" title="' + catOf({ qua: 'qua_han', den: 'den_han', cho: 'cho_xu_ly', muon: 'tra_loi_muon' }[cls]).label + '">' + n + '</span>'; }
   function tile(icon, label, act) { return '<button class="tile" data-act="' + act + '"><span class="ic">' + ic(icon) + '</span>' + label + '</button>'; }
@@ -559,6 +565,7 @@
       '<div><span class="k">Ngày đến</span>' + esc(it.ngayDen || '—') + '</div>' +
       '<div><span class="k">Chủ trì</span><div class="who">' + (it.chuTri ? av(it.chuTri, 28) + esc(it.chuTri) : '—') + '</div></div>' +
       '</div>' +
+      (it.cu ? '<div class="doc-act"><button class="btn sm" data-act="docUpdate" data-id="' + esc(it.id) + '">' + ic('edit') + 'Cập nhật hoàn thành</button></div>' : '') +
       '<div class="more">' +
       (it.soKyHieu ? '<p><span class="k">Số ký hiệu</span>' + esc(it.soKyHieu) + '</p>' : '') +
       (it.ngayVB ? '<p><span class="k">Ngày văn bản</span>' + esc(it.ngayVB) + '</p>' : '') +
@@ -645,7 +652,7 @@
 
   /* ============================== HỒ SƠ ============================== */
   function dmy(ts) { var d = new Date(ts); return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear(); }
-  function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent); }
+  function isIOS() { return /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
   function isStandalone() { return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true; }
 
   function pushCard() {
@@ -682,7 +689,6 @@
 
   function pageMe() {
     var me = state.me || {};
-    var ios = isIOS() && !window.navigator.standalone;
     var standalone = isStandalone();
     var th = LS.get(K.theme, 'auto');
     var sess = session ? '<div class="kv"><span>Phiên đăng nhập</span><div>' + (session.remember === false ? 'Hết hạn ' : 'Ghi nhớ đến ') + dmy(session.exp) + '</div></div>' : '';
@@ -700,8 +706,7 @@
         return '<button data-act="theme" data-v="' + t[0] + '" class="' + (th === t[0] ? 'on' : '') + '">' + t[1] + '</button>';
       }).join('') + '</div></div>' +
       '<button class="btn block" data-act="refresh">' + ic('refresh') + 'Làm mới dữ liệu</button>' +
-      (state.installEvt && !standalone ? '<div style="height:10px"></div><button class="btn ghost block" data-act="install">' + ic('dl') + 'Cài ứng dụng lên màn hình chính</button>' : '') +
-      (ios ? '<div class="card" style="margin-top:12px"><h3>Cài lên iPhone</h3><p class="muted" style="margin:0">Mở bằng Safari, bấm nút <b>Chia sẻ</b> rồi chọn <b>Thêm vào MH chính</b>.</p></div>' : '') +
+      '<div style="height:10px"></div><button class="btn ghost block" data-act="install">' + ic('phone') + (standalone ? 'Hướng dẫn cài lên thiết bị khác' : 'Cài ứng dụng lên điện thoại') + '</button>' +
       '<div style="height:10px"></div><button class="btn ghost block" data-act="logout">' + ic('out') + 'Đăng xuất</button>' +
       '<p class="small">Cổng nội bộ Vụ Quản lý quy hoạch · Phiên bản ' + VERSION + '<br>Dữ liệu chỉ dùng trong nội bộ, không chia sẻ ra ngoài.</p>';
   }
@@ -720,11 +725,155 @@
       act('alert', 'Văn bản quá hạn', (c.qua_han || 0) + ' văn bản cần xử lý gấp', 'goOverdue') +
       act('file', 'Văn bản chờ xử lý', (c.cho_xu_ly || 0) + ' văn bản đang chờ', 'goPending') +
       act('clock', 'Tin quy hoạch 24 giờ qua', 'Tin mới cập nhật gần nhất', 'goNews24') +
-      act('mega', 'Tin Bộ Tài chính', 'Tin mới nhất từ mof.gov.vn', 'mofSheet'));
+      act('mega', 'Tin Bộ Tài chính', 'Tin mới nhất từ mof.gov.vn', 'mofSheet') +
+      (isStandalone() ? '' : act('phone', 'Cài ứng dụng lên điện thoại', 'Hướng dẫn cho Android và iPhone', 'install')));
   }
   function act(icon, title, sub, name) { return '<button class="act" data-act="' + name + '"><span class="ic">' + ic(icon) + '</span><span><span>' + title + '</span><small>' + sub + '</small></span></button>'; }
   function mofSheet() {
     openSheet('<div class="row"><h3 style="margin:0" class="sp">Tin Bộ Tài chính</h3><span class="chip">mof.gov.vn</span></div><div id="mofSheetBox" style="margin-top:8px">' + mofListHtml() + '</div>' + mofNote());
+  }
+
+
+  /* ============================== CẬP NHẬT HOÀN THÀNH ============================== */
+  function vnToday() { return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10); }   // ngày theo giờ Việt Nam
+  function findDoc(id) { return ((state.docs && state.docs.items) || []).filter(function (x) { return x.id === id; })[0]; }
+  function updHintText(it, iso) {
+    if (!it || !/^\d{4}-\d{2}-\d{2}$/.test(iso || '')) return '';
+    var dmyTxt = iso.split('-').reverse().join('/'), lead = 'Ngày hoàn thành: ' + dmyTxt + '. ';
+    if (it.hanIso && iso > it.hanIso) {
+      var n = Math.round((Date.parse(iso) - Date.parse(it.hanIso)) / 86400000);
+      return lead + 'Sau hạn ' + n + ' ngày (hạn ' + it.han + '): văn bản sẽ chuyển sang mục "Trả lời muộn".';
+    }
+    return lead + (it.hanIso ? 'Đúng hạn (hạn ' + it.han + ').' : '');
+  }
+  function updateSheet(it) {
+    var today = vnToday();
+    state.upd = { id: it.id, busy: false };
+    openSheet(
+      '<div class="row"><span class="ic-b">' + ic('edit') + '</span><div class="sp"><h3 style="margin:0">Cập nhật hoàn thành</h3><div class="muted" style="font-size:13px">Ghi vào Google Sheet của Vụ</div></div></div>' +
+      '<div class="upd-doc"><b>' + esc(it.soKyHieu || 'Chưa có số ký hiệu') + '</b>' + (it.noiGui ? ' · ' + esc(it.noiGui) : '') + '<br>' + esc(it.trichYeu) + '</div>' +
+      '<label class="lbl2" for="updVb">Văn bản hoàn thành</label>' +
+      '<textarea class="inp area" id="updVb" rows="3" maxlength="600" placeholder="Ghi rõ số văn bản và trích yếu, ví dụ: 1368/QLQH – Về việc …" autocomplete="off"></textarea>' +
+      '<label class="lbl2" for="updNg">Ngày hoàn thành</label>' +
+      '<input class="inp" id="updNg" type="date" value="' + today + '" max="' + today + '"' + (it.ngayDenIso ? ' min="' + esc(it.ngayDenIso) + '"' : '') + '>' +
+      '<p class="hint" id="updHint">' + esc(updHintText(it, today)) + '</p>' +
+      '<div class="err2" id="updErr" role="alert"></div>' +
+      '<div class="btn-row"><button class="btn ghost" data-act="closeSheet">Hủy</button><button class="btn" id="updGo" data-act="updSubmit">' + ic('check') + 'Lưu vào Sheet</button></div>' +
+      '<p class="small" style="margin-top:12px">Chỉ ghi vào 2 ô "Văn bản hoàn thành" và "Ngày hoàn thành" của dòng này, và chỉ khi cả 2 ô đang trống. Tên người cập nhật được ghi chú trong ô.</p>');
+    setTimeout(function () { var v = $('#updVb'); if (v) v.focus(); }, 300);
+  }
+  function submitUpdate() {
+    var u = state.upd; if (!u || u.busy) return;
+    var it = findDoc(u.id); if (!it) { closeSheet(); return; }
+    var vbEl = $('#updVb'), ngEl = $('#updNg'), err = $('#updErr'), go = $('#updGo');
+    if (!vbEl || !ngEl || !err || !go) return;
+    var vb = (vbEl.value || '').replace(/\s+/g, ' ').trim(), ng = ngEl.value || '';
+    if (!vb) { err.textContent = 'Vui lòng nhập số văn bản và trích yếu văn bản hoàn thành.'; vbEl.focus(); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ng)) { err.textContent = 'Vui lòng chọn ngày hoàn thành.'; return; }
+    if (ng > vnToday()) { err.textContent = 'Ngày hoàn thành không được sau ngày hôm nay.'; return; }
+    u.busy = true; err.textContent = ''; go.disabled = true; go.innerHTML = '<span class="spin"></span>Đang lưu…';
+    api('updateDoc', { id: it.id, sig: it.sig, vbHT: vb, ngayHT: ng, have: Object.keys(state.avatars) }).then(function (r) {
+      mergeAvatars(r.avatars); delete r.avatars;
+      var up = r.updated; delete r.updated;
+      state.docs = r; saveCache('docs', r); state.lastSync = Date.now();
+      state.upd = null; closeSheet();
+      toast(up && up.st === 'tra_loi_muon' ? 'Đã lưu vào Sheet. Văn bản tính là trả lời muộn ' + up.soNgayCham + ' ngày' : 'Đã lưu vào Sheet: hoàn thành đúng hạn');
+      renderPage();
+    }).catch(function (e) {
+      u.busy = false;
+      var g = $('#updGo'), er = $('#updErr');
+      if (g) { g.disabled = false; g.innerHTML = ic('check') + 'Lưu vào Sheet'; }
+      if (er) er.textContent = (e && e.message) || 'Không cập nhật được, vui lòng thử lại.';
+      if (e && (e.code === 'stale' || e.code === 'already_done')) { if (er) er.textContent += ' Danh sách đang được làm mới.'; refreshAll(false); }
+    });
+  }
+
+  /* ============================== CÀI ỨNG DỤNG (Android + iPhone) ============================== */
+  var inst = { os: '' };
+  function defaultOS() { return isIOS() ? 'ios' : 'android'; }
+  function isAndroid() { return /android/i.test(navigator.userAgent); }
+  function inApp() { return /zalo|fban|fbav|fb_iab|messenger|instagram|micromessenger|tiktok|line\//i.test(navigator.userAgent); }
+  function iosSafari() { return isIOS() && !inApp() && !/crios|fxios|edgios|opios|gsa\//i.test(navigator.userAgent); }
+  function appUrl() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
+  function installRow() {
+    if (isStandalone()) return '';
+    return '<div class="ask inst"><span class="ic-b">' + ic('phone') + '</span><div class="sp"><b>Cài ứng dụng</b><span>Android và iPhone, mở như ứng dụng thường</span></div>' +
+      '<button class="btn" data-act="install">Cài đặt</button></div>';
+  }
+  function modalOpen() { var m = $('#mSheet'); return !!(m && m.classList.contains('on')); }
+  var modalActs = {
+    close: function () { closeModal(); },
+    osTab: function (el) { installModal(el.getAttribute('data-os')); },
+    prompt: function () {
+      var ev = state.installEvt; if (!ev) return;
+      ev.prompt();
+      ev.userChoice.then(function (c) { state.installEvt = null; if (c && c.outcome === 'accepted') { closeModal(); toast('Đang cài ứng dụng…'); } else installModal(inst.os); }).catch(function () { });
+    },
+    copy: function () {
+      var url = appUrl();
+      var done = function () { toast('Đã sao chép liên kết. Hãy dán vào trình duyệt.'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, function () { fallbackCopy(url); done(); });
+      else { fallbackCopy(url); done(); }
+    }
+  };
+  function fallbackCopy(text) {
+    var t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.appendChild(t); t.select(); try { document.execCommand('copy'); } catch (e) { } document.body.removeChild(t);
+  }
+  function ensureModal() {
+    if ($('#mSheet')) return;
+    var sc = document.createElement('div'); sc.id = 'mScrim'; sc.className = 'scrim'; sc.setAttribute('data-m', 'close');
+    var sh = document.createElement('div'); sh.id = 'mSheet'; sh.className = 'sheet'; sh.setAttribute('role', 'dialog'); sh.setAttribute('aria-modal', 'true'); sh.setAttribute('aria-label', 'Cài ứng dụng');
+    document.body.appendChild(sc); document.body.appendChild(sh);
+    var h = function (e) { var el = e.target.closest('[data-m]'); if (el && modalActs[el.getAttribute('data-m')]) modalActs[el.getAttribute('data-m')](el, e); };
+    sc.addEventListener('click', h); sh.addEventListener('click', h);
+  }
+  function openModal(html) {
+    ensureModal();
+    var sh = $('#mSheet'), sc = $('#mScrim'), wasOn = sh.classList.contains('on');
+    sh.innerHTML = '<div class="sheet-in"><div class="grab"></div>' + html + '</div>';
+    sc.classList.add('on');
+    if (wasOn) sh.classList.add('on'); else requestAnimationFrame(function () { sh.classList.add('on'); });
+  }
+  function closeModal() { var sh = $('#mSheet'), sc = $('#mScrim'); if (sh) sh.classList.remove('on'); if (sc) sc.classList.remove('on'); }
+  function steps(list) {
+    return '<ol class="steps">' + list.map(function (t) { return '<li>' + t + '</li>'; }).join('') + '</ol>';
+  }
+  function installModal(os) {
+    os = os || defaultOS();
+    inst.os = os;
+    var seg = '<div class="os-seg">' +
+      '<button data-m="osTab" data-os="android" class="' + (os === 'android' ? 'on' : '') + '">Android</button>' +
+      '<button data-m="osTab" data-os="ios" class="' + (os === 'ios' ? 'on' : '') + '">iPhone / iPad</button></div>';
+    var body = '';
+    if (isStandalone()) body += '<p class="hint" style="margin-top:12px"><b>Ứng dụng đang chạy từ màn hình chính trên thiết bị này.</b> Làm theo các bước dưới đây để cài lên thiết bị khác.</p>';
+    if (os === 'android') {
+      if (state.installEvt && !isStandalone()) {
+        body += '<button class="btn block" data-m="prompt" style="margin-top:14px">' + ic('dl') + 'Cài đặt ngay</button>' +
+          '<p class="hint">Android sẽ hiện hộp thoại xác nhận, bấm <b>Cài đặt</b>. Nếu không thấy, làm theo các bước bên dưới.</p>';
+      }
+      if (inApp()) body += '<div class="banner" style="margin-top:12px">Bạn đang mở trong ứng dụng khác (Zalo, Facebook…). Hãy bấm <b>Sao chép liên kết</b> bên dưới rồi dán vào <b>Chrome</b>.</div>';
+      body += steps([
+        'Mở địa chỉ này bằng <b>Chrome</b> (nếu đang xem trong Zalo hoặc Facebook: bấm dấu <b>⋮</b> hoặc <b>…</b> rồi chọn <b>Mở bằng trình duyệt</b>).',
+        'Bấm nút <b>⋮</b> (ba chấm) ở góc trên bên phải của Chrome.',
+        'Chọn <b>Cài đặt ứng dụng</b> (hoặc <b>Thêm vào màn hình chính</b>) rồi bấm <b>Cài đặt</b>.',
+        'Mở ứng dụng từ biểu tượng mới trên màn hình chính, đăng nhập rồi bật thông báo trong mục Hồ sơ.'
+      ]) + '<p class="hint">Dùng Samsung Internet: bấm <b>≡</b> → <b>Thêm trang vào</b> → <b>Màn hình chính</b>.</p>';
+    } else {
+      if (!iosSafari()) body += '<div class="banner" style="margin-top:12px">' + (inApp()
+        ? 'Bạn đang mở trong ứng dụng khác (Zalo, Messenger…). iPhone chỉ cho cài từ <b>Safari</b>: bấm <b>Sao chép liên kết</b> bên dưới rồi dán vào Safari.'
+        : 'Nên dùng <b>Safari</b> để cài. Nếu không thấy mục <b>Thêm vào MH chính</b>, hãy sao chép liên kết bên dưới và mở bằng Safari.') + '</div>';
+      body += steps([
+        'Mở địa chỉ này bằng <b>Safari</b>.',
+        'Bấm nút <b>Chia sẻ</b> <span class="inl">' + ic('share') + '</span> (iPhone: thanh dưới cùng; iPad: góc trên).',
+        'Kéo xuống, chọn <b>Thêm vào MH chính</b> (<i>Add to Home Screen</i>) rồi bấm <b>Thêm</b>.',
+        'Mở ứng dụng từ biểu tượng mới trên màn hình chính, đăng nhập rồi bật thông báo trong mục Hồ sơ (cần iOS 16.4 trở lên).'
+      ]);
+    }
+    openModal('<div class="row"><span class="ic-b">' + ic('phone') + '</span><div class="sp"><h3 style="margin:0">Cài ứng dụng lên điện thoại</h3><div class="muted" style="font-size:13px">Mở như ứng dụng thường, nhận thông báo nhắc việc</div></div></div>' +
+      seg + body +
+      '<button class="btn ghost block" data-m="copy" style="margin-top:6px">' + ic('copy') + 'Sao chép liên kết ứng dụng</button>' +
+      '<button class="btn ghost block" data-m="close" style="margin-top:10px">Đóng</button>');
   }
 
   /* ============================== TẢI DỮ LIỆU ============================== */
@@ -784,10 +933,9 @@
     moreNews: function () { state.newsPage++; renderNewsList(); },
     newsView: function (el) { state.newsView = el.getAttribute('data-v'); renderPage(); },
     newsRange: function (el) { state.newsRange = el.getAttribute('data-r'); state.newsPage = 1; renderPage(); },
-    install: function () {
-      if (!state.installEvt) return;
-      state.installEvt.prompt(); state.installEvt.userChoice.then(function () { state.installEvt = null; renderPage(); });
-    },
+    install: function () { closeSheet(); installModal(defaultOS()); },
+    docUpdate: function (el) { var it = findDoc(el.getAttribute('data-id')); if (it) updateSheet(it); },
+    updSubmit: submitUpdate,
     logout: function () { if (confirm('Đăng xuất khỏi thiết bị này?')) doLogout(false); },
     theme: function (el) { LS.set(K.theme, el.getAttribute('data-v')); applyTheme(); renderPage(); },
     pushOn: enablePush,
@@ -805,6 +953,7 @@
   root.addEventListener('input', function (e) {
     if (e.target.id === 'docQ') { state.docQ = e.target.value; state.docPage = 1; renderDocList(); }
     if (e.target.id === 'newsQ') { state.newsQ = e.target.value; state.newsPage = 1; renderNewsList(); }
+    if (e.target.id === 'updNg' && state.upd) { var di = findDoc(state.upd.id), hh = $('#updHint'); if (di && hh) hh.textContent = updHintText(di, e.target.value); }
   });
   root.addEventListener('change', function (e) {
     if (e.target.id === 'docWho') { state.docWho = e.target.value; state.docPage = 1; renderDocList(); }
@@ -815,7 +964,9 @@
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role=button][data-act]')) { e.preventDefault(); e.target.click(); }
   });
 
-  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); state.installEvt = e; if (state.tab === 'me') renderPage(); });
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); state.installEvt = e; if (modalOpen()) installModal(inst.os); });
+  window.addEventListener('appinstalled', function () { state.installEvt = null; closeModal(); toast('Đã cài ứng dụng. Hãy mở từ biểu tượng trên màn hình chính.'); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' || !session || !state.me) return;
     var mins = (Date.now() - state.lastSync) / 60000;

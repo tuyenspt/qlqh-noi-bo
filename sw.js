@@ -1,7 +1,7 @@
 /* Service worker: (1) lưu giao diện để mở nhanh/ngoại tuyến; (2) nhận thông báo đẩy từ máy chủ.
    Không lưu dữ liệu API trong bộ nhớ đệm. */
 importScripts('config.js');
-const VERSION = 'qlqh-shell-v2';
+const VERSION = 'qlqh-shell-v3';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'theme.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'logo-256.png', 'badge-96.png'];
 
