@@ -381,3 +381,8 @@ html.auth-on .grab{background:#3a4556}
 html.auth-on .banner{background:#33290f;color:#f2cf7c}
 
 textarea{font:inherit;color:inherit}
+
+/* dòng thời điểm cập nhật dữ liệu */
+.syncline{font-size:12px;color:var(--ink-2);margin:-2px 0 10px;line-height:1.4}
+.syncline.c{text-align:center}
+.syncline.bad{color:#c2410c;font-weight:600}

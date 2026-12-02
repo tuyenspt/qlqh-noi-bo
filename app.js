@@ -103,7 +103,7 @@
     tab: 'home',
     docSt: '', docQ: '', docWho: '', docPage: 1, openDoc: null,
     newsView: 'qh', newsRange: '24h', newsQ: '', newsStatus: '', newsRegion: '', newsPage: 1,
-    loading: false, lastSync: 0, offline: false, error: '',
+    loading: false, loadingAt: 0, lastTry: 0, lastSync: 0, docsAt: 0, docsErr: '', offline: false, error: '',
     installEvt: null, anim: true, upd: null
   };
   var DOC_PAGE = 20, NEWS_PAGE = 20;
@@ -115,6 +115,7 @@
       var c = LS.get(K[k], null);
       if (c && (k === 'news' || k === 'mof' || c.owner === owner)) state[k] = c.data;
       if (c && c.at && c.at > state.lastSync) state.lastSync = c.at;
+      if (k === 'docs' && c && c.at && c.owner === owner) state.docsAt = c.at;
     });
   }
   function saveCache(k, data) { LS.set(K[k], { owner: state.me && state.me.email, at: Date.now(), data: data }); }
@@ -184,6 +185,22 @@
     if (m < 1440) return Math.floor(m / 60) + ' giờ trước';
     if (m < 43200) return Math.floor(m / 1440) + ' ngày trước';
     var d = new Date(t); return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear();
+  }
+  function ago(ts) {
+    var m = Math.floor((Date.now() - ts) / 60000);
+    return m < 1 ? 'vừa xong' : m < 60 ? m + ' phút trước' : Math.floor(m / 60) + ' giờ trước';
+  }
+  function syncText() {
+    var t = state.docsAt;
+    if (!t) return state.loading ? 'Đang tải dữ liệu…' : 'Chưa đồng bộ';
+    if (state.loading) return 'Đang cập nhật… (bản hiện có lúc ' + hm(t) + ')';
+    if (state.docsErr) return 'Chưa tải được dữ liệu mới, đang hiển thị bản lúc ' + hm(t) + ' (' + ago(t) + ')';
+    return 'Cập nhật lúc ' + hm(t) + ' · ' + ago(t);
+  }
+  function syncLine(cls) { return '<div class="syncline' + (cls ? ' ' + cls : '') + (state.docsErr ? ' bad' : '') + '" id="syncLine">' + esc(syncText()) + '</div>'; }
+  function updateSyncLine() {
+    var el = document.getElementById('syncLine'); if (!el) return;
+    el.textContent = syncText(); el.classList.toggle('bad', !!state.docsErr);
   }
   function hm(ts) { var d = new Date(ts); return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' ' + pad(d.getDate()) + '/' + pad(d.getMonth() + 1); }
 
@@ -478,7 +495,7 @@
       }).join('') + '</div>' +
         '<div class="kpi"><div><b data-n="' + c.tong + '">' + c.tong + '</b><span>Tổng văn bản</span></div><div><b data-n="' + (c.hoan_thanh + c.tra_loi_muon) + '">' + (c.hoan_thanh + c.tra_loi_muon) + '</b><span>Đã hoàn thành</span></div><div>' + (c.tyLeDungHan === null ? '<b>—</b>' : '<b data-n="' + c.tyLeDungHan + '" data-suf="%">' + c.tyLeDungHan + '%</b>') + '<span>Đúng hạn</span></div></div>';
     }
-    var head = '<div class="section-t"><h2>Văn bản tính đến ' + esc(d ? d.asOf : '…') + '</h2><button data-act="refresh">Làm mới</button></div>';
+    var head = '<div class="section-t"><h2>Văn bản tính đến ' + esc(d ? d.asOf : '…') + '</h2><button data-act="refresh">Làm mới</button></div>' + syncLine();
 
     var team = '';
     if (d && d.members && d.members.length) {
@@ -517,7 +534,7 @@
       }).join('') + '</select>';
     }
     return '<p class="eyebrow">' + esc(me.scope ? me.scope.label : 'Theo dõi xử lý') + '</p><h2 class="h-grad"><b>Văn bản</b></h2>' +
-      '<p class="sub">Tính đến ' + esc(d.asOf) + ' · sheet ' + esc((d.sheets || []).join(', ')) + '</p>' +
+      '<p class="sub">Tính đến ' + esc(d.asOf) + ' · sheet ' + esc((d.sheets || []).join(', ')) + '</p>' + syncLine('c') +
       '<div class="tabs" id="docTabs">' + docTabs() + '</div>' +
       '<div class="field"><input class="inp" id="docQ" type="search" placeholder="Tìm số ký hiệu, nơi gửi, trích yếu…" value="' + esc(state.docQ) + '" aria-label="Tìm văn bản">' + (who ? '' : '') + '</div>' +
       (who ? '<div class="field">' + who + '</div>' : '') +
@@ -775,7 +792,7 @@
     api('updateDoc', { id: it.id, sig: it.sig, vbHT: vb, ngayHT: ng, have: Object.keys(state.avatars) }).then(function (r) {
       mergeAvatars(r.avatars); delete r.avatars;
       var up = r.updated; delete r.updated;
-      state.docs = r; saveCache('docs', r); state.lastSync = Date.now();
+      state.docs = r; saveCache('docs', r); state.docsAt = state.lastSync = Date.now(); state.docsErr = '';
       state.upd = null; closeSheet();
       toast(up && up.st === 'tra_loi_muon' ? 'Đã lưu vào Sheet. Văn bản tính là trả lời muộn ' + up.soNgayCham + ' ngày' : 'Đã lưu vào Sheet: hoàn thành đúng hạn');
       renderPage();
@@ -877,17 +894,30 @@
   }
 
   /* ============================== TẢI DỮ LIỆU ============================== */
-  function refreshAll(manual, done) {
-    if (state.loading || !session) { if (done) done(); return; }
-    var hadDocs = !!state.docs;
-    state.loading = true; state.error = '';
+  function docsSig(d) { try { return d ? JSON.stringify([d.counts, d.items, d.members]) : ''; } catch (e) { return ''; } }
+
+  /* light = chỉ tải văn bản (dùng cho tự làm mới định kỳ khi đang mở ứng dụng) */
+  function refreshAll(manual, done, light) {
+    if (!session) { if (done) done(); return; }
+    // yêu cầu cũ treo (ví dụ máy bị tạm dừng giữa chừng) không được chặn các lần làm mới sau
+    if (state.loading && Date.now() - state.loadingAt < 50000) { if (done) done(); return; }
+    var hadDocs = !!state.docs, prevSig = docsSig(state.docs);
+    state.loading = true; state.loadingAt = state.lastTry = Date.now(); state.error = '';
+    updateSyncLine();
     var have = Object.keys(state.avatars);
     var jobs = [
-      api('docs', { have: have }).then(function (r) { mergeAvatars(r.avatars); delete r.avatars; state.docs = r; saveCache('docs', r); }),
-      api('news').then(function (r) { state.news = r; saveCache('news', r); }),
-      api('mof').then(function (r) { state.mof = r.mof; saveCache('mof', r.mof); renderTicker(); }),
-      api('me').then(function (r) { if (r.me && state.me) { r.me.avatar = state.me.avatar || r.me.avatar; } state.me = r.me; if (session) { session.me = r.me; LS.set(K.session, session); } })
+      api('docs', { have: have }).then(function (r) {
+        mergeAvatars(r.avatars); delete r.avatars; state.docs = r; saveCache('docs', r);
+        state.docsAt = state.lastSync = Date.now(); state.docsErr = '';
+      }, function (e) { state.docsErr = (e && e.message) || 'Không tải được văn bản.'; throw e; })
     ];
+    if (!light) {
+      jobs.push(
+        api('news').then(function (r) { state.news = r; saveCache('news', r); }),
+        api('mof').then(function (r) { state.mof = r.mof; saveCache('mof', r.mof); renderTicker(); }),
+        api('me').then(function (r) { if (r.me && state.me) { r.me.avatar = state.me.avatar || r.me.avatar; } state.me = r.me; if (session) { session.me = r.me; LS.set(K.session, session); } })
+      );
+    }
     var results = jobs.map(function (j) { return j.then(function () { return null; }, function (e) { return e; }); });
     Promise.all(results).then(function (errs) {
       state.loading = false;
@@ -896,12 +926,14 @@
       state.offline = net && bad.length === errs.length;
       var other = bad.filter(function (e) { return e.code !== 'network' && e.code !== 'unauthorized'; })[0];
       state.error = other ? other.message : '';
-      if (bad.length < errs.length) state.lastSync = Date.now();
       if (!session) { if (done) done(); return; }
+      var changed = docsSig(state.docs) !== prevSig;
+      if (light && !manual && !changed) { updateSyncLine(); if (done) done(); return; }   // không có gì mới: không vẽ lại trang
       if (!hadDocs && state.docs) state.anim = true;
       renderTicker(); renderPage();
       if (done) done();
       if (manual) toast(bad.length ? (state.offline ? 'Không có mạng — đang dùng dữ liệu đã lưu' : 'Đã cập nhật một phần dữ liệu') : 'Đã cập nhật dữ liệu');
+      else if (light && changed) toast('Văn bản vừa có cập nhật mới');
     });
   }
 
@@ -969,12 +1001,28 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState !== 'visible' || !session || !state.me) return;
-    var mins = (Date.now() - state.lastSync) / 60000;
-    if (mins >= (CFG.AUTO_REFRESH_MINUTES || 5)) refreshAll(false);
+    updateSyncLine();
+    var mins = (Date.now() - (state.docsAt || 0)) / 60000;
+    if (mins >= (CFG.AUTO_REFRESH_MINUTES || 1)) refreshAll(false);
   });
+  window.addEventListener('pageshow', function (e) { if (e.persisted && session && state.me) refreshAll(false); });
   window.addEventListener('online', function () { if (session) refreshAll(false); });
+
+  /* Đang mở ứng dụng thì cứ vài phút tự tải lại văn bản; bỏ qua khi người dùng đang gõ hoặc đang mở bảng cập nhật. */
+  function pollTick() {
+    if (document.visibilityState !== 'visible' || !session || !state.me || state.loading) return;
+    if (typeof navigator.onLine === 'boolean' && !navigator.onLine) return;
+    if (Date.now() - state.lastTry < (CFG.POLL_MINUTES || 3) * 60000) return;
+    var a = document.activeElement;
+    if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return;
+    var sh = $('#sheet');
+    if ((sh && sh.classList.contains('on')) || modalOpen() || state.upd) return;
+    refreshAll(false, null, true);
+  }
+  setInterval(pollTick, 30000);
   setInterval(function () {
     var c = $('#clock'); if (c) { var n = new Date(); c.textContent = pad(n.getHours()) + ':' + pad(n.getMinutes()); }
+    updateSyncLine();
   }, 15000);
 
   /* ============================== THÔNG BÁO ĐẨY ============================== */
